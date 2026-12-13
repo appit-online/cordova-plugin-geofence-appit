@@ -8,7 +8,9 @@
     <repo>https://github.com/appit-online/cordova-plugin-geofence-appit.git</repo>
     <issue>https://github.com/appit-online/cordova-plugin-geofence-appit/issues</issue>
     <engines>
-        <engine name="cordova" version=">=5.0.0" />
+        <engine name="cordova" version=">=9.0.0" />
+        <engine name="cordova-ios" version=">=6.0.0" />
+        <engine name="cordova-android" version=">=10.0.0" />
     </engines>
 
     <js-module src="www/TransitionType.js" name="TransitionType">
@@ -19,8 +21,6 @@
         <clobbers target="geofence" />
     </js-module>
 
-    <dependency id="cordova-plugin-add-swift-support" version="2.0.2" />
-    <dependency id="cordova-plugin-compat" version="1.2.0" />
     <dependency id="es6-promise-plugin" />
 
     <!-- android -->
@@ -48,11 +48,12 @@
         <source-file src="src/android/RemoveGeofenceCommand.java" target-dir="src/com/appit/cordova/geofence" />
 
         <!-- Default versions for Gradle dependencies -->
-        <preference name="ANDROID_GSON_VERSION" default="2.3" />
-		<preference name="GOOGLE_API_VERSION" default="21.0.1" />
+        <preference name="ANDROID_GSON_VERSION" default="2.10.1" />
+		<preference name="GOOGLE_API_VERSION" default="21.3.0" />
 
 		<framework src="com.google.android.gms:play-services-location:$GOOGLE_API_VERSION"/>
         <framework src="com.google.code.gson:gson:$ANDROID_GSON_VERSION" />
+        <framework src="androidx.core:core:1.13.1" />
 
         <config-file target="config.xml" parent="/*">
             <feature name="GeofencePlugin">
@@ -61,11 +62,11 @@
         </config-file>
 
         <config-file target="AndroidManifest.xml" parent="/manifest/application">
-            <receiver android:exported="true" android:label="@string/app_name" android:name="com.appit.cordova.geofence.ReceiveTransitionsReceiver" />
+            <receiver android:exported="false" android:label="@string/app_name" android:name="com.appit.cordova.geofence.ReceiveTransitionsReceiver" />
         </config-file>
 
         <config-file target="AndroidManifest.xml" parent="/manifest/application">
-            <receiver android:exported="true" android:name="com.appit.cordova.geofence.BootReceiver">
+            <receiver android:exported="false" android:name="com.appit.cordova.geofence.BootReceiver">
                 <intent-filter>
                     <action android:name="android.intent.action.BOOT_COMPLETED" />
                 </intent-filter>
@@ -76,7 +77,7 @@
 			<service
 		        android:name="com.appit.cordova.geofence.TransitionJobService"
 		        android:permission="android.permission.BIND_JOB_SERVICE"
-		        android:exported="true">
+		        android:exported="false">
 		    </service>
 		</config-file>
 
@@ -86,6 +87,7 @@
             <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
             <uses-permission android:name="android.permission.ACCESS_BACKGROUND_LOCATION" />
             <uses-permission android:name="android.permission.VIBRATE" />
+            <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
         </config-file>
 
     </platform>
@@ -148,11 +150,11 @@
             <param name="ios-package" value="HWPGeofencePlugin"/>
           </feature>
         </config-file>
-        <header-file src="src/ios/Geofence-Plugin-Bridging-Header.h" />
+        <header-file type="BridgingHeader" src="src/ios/Geofence-Plugin-Bridging-Header.h" />
         <source-file src="src/ios/GeofencePlugin.swift"/>
         <source-file src="src/ios/SwiftData.swift"/>
         <source-file src="src/ios/SwiftyJson.swift"/>
-        <framework src="libsqlite3.dylib"/>
+        <framework src="libsqlite3.tbd"/>
         <framework src="WebKit.framework" weak="true" />
     </platform>
 </plugin>

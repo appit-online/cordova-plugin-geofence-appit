@@ -25,7 +25,10 @@ public class GeoNotificationStore {
         List<String> objectJsonList = storage.getAllItems();
         List<GeoNotification> result = new ArrayList<GeoNotification>();
         for (String json : objectJsonList) {
-            result.add(GeoNotification.fromJson(json));
+            GeoNotification geo = GeoNotification.fromJson(json);
+            if (geo != null) {
+                result.add(geo);
+            }
         }
         return result;
     }

@@ -37,7 +37,7 @@ public class GeoNotification {
             .setTransitionTypes(transitionType)
             .setCircularRegion(latitude, longitude, radius)
             .setLoiteringDelay(loiteringDelay == 0 ? 60 * 60 * 1000 : loiteringDelay)
-            .setExpirationDuration(30 * 24 * 60 * 60 * 1000).build();
+            .setExpirationDuration(Geofence.NEVER_EXPIRE).build();
     }
 
     public String toJson() {

@@ -7,6 +7,8 @@ import android.util.Log;
 
 import com.google.android.gms.location.Geofence;
 
+import org.json.JSONObject;
+
 import java.io.BufferedWriter;
 import java.io.OutputStream;
 import java.io.OutputStreamWriter;
@@ -59,6 +61,14 @@ public class TransitionJobService extends JobService {
     //private void sendTransitionToServer(String urlString, String authorization, String id, String transition, String date) throws Exception {
         URL url = new URL(urlString);
         HttpURLConnection conn = (HttpURLConnection) url.openConnection();
+        try {
+            sendRequest(conn, authorization, applicationId, javascriptId, sessionToken, userId, id, transition, date);
+        } finally {
+            conn.disconnect();
+        }
+    }
+
+    private void sendRequest(HttpURLConnection conn, String authorization, String applicationId, String javascriptId, String sessionToken, String userId, String id, String transition, String date) throws Exception {
         conn.setReadTimeout(10000);
         conn.setConnectTimeout(15000);
         conn.setRequestMethod("POST");
@@ -89,7 +99,11 @@ public class TransitionJobService extends JobService {
         OutputStream os = conn.getOutputStream();
         BufferedWriter writer = new BufferedWriter(
                 new OutputStreamWriter(os, "UTF-8"));
-        String json = "{ \"geofenceId\": \"" + id + "\",  \"transition\": \"" + transition + "\", \"date\": \"" + date +"\" }";
+        String json = new JSONObject()
+                .put("geofenceId", id)
+                .put("transition", transition)
+                .put("date", date)
+                .toString();
         Log.i(GeofencePlugin.TAG, "Sending Geofence transition to server: " + json);
         writer.write(json);
         writer.flush();
@@ -100,5 +114,9 @@ public class TransitionJobService extends JobService {
         //GeofencePlugin.onTransitionReceived(Collections.emptyList());
         int responseCode = conn.getResponseCode();
         Log.i(GeofencePlugin.TAG, "Send Geofence transition to server: " + responseCode);
+        if (responseCode >= 500) {
+            // Let the job be rescheduled on server errors
+            throw new java.io.IOException("Server error " + responseCode);
+        }
     }
 }

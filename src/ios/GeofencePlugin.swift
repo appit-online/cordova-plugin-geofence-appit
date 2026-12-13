@@ -50,36 +50,36 @@ func log(_ messages: [String]) {
         log("Plugin initialization")
         // let faker = GeofenceFaker(manager: geoNotificationManager)
         // faker.start()
-        
+
         geoNotificationManager.initManually()
-
-
-        if iOS8 {
-            promptForNotificationPermission()
-            geoNotificationManager.registerPermissions()
-        }
+        geoNotificationManager.registerPermissions()
         geoNotificationManager.isActive = true
         geoNotificationManager.startUpdatingLocation()
 
-        let (ok, warnings, errors) = geoNotificationManager.checkRequirements()
-        
-        log(warnings)
-        log(errors)
-        
-        let result: CDVPluginResult
-        
-        if ok {
-            result = CDVPluginResult(status: CDVCommandStatus_OK, messageAs: warnings.joined(separator: "\n"))
-        } else {
-            result = CDVPluginResult(
-                status: CDVCommandStatus_ILLEGAL_ACCESS_EXCEPTION,
-                messageAs: (errors + warnings).joined(separator: "\n")
-            )
+        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) { _, _ in
+            UNUserNotificationCenter.current().getNotificationSettings { settings in
+                DispatchQueue.main.async {
+                    let (ok, warnings, errors) = self.geoNotificationManager.checkRequirements(settings)
+
+                    log(warnings)
+                    log(errors)
+
+                    let result: CDVPluginResult
+                    if ok {
+                        result = CDVPluginResult(status: CDVCommandStatus_OK, messageAs: warnings.joined(separator: "\n"))
+                    } else {
+                        result = CDVPluginResult(
+                            status: CDVCommandStatus_ILLEGAL_ACCESS_EXCEPTION,
+                            messageAs: (errors + warnings).joined(separator: "\n")
+                        )
+                    }
+
+                    self.commandDelegate!.send(result, callbackId: command.callbackId)
+                }
+            }
         }
-        
-        commandDelegate!.send(result, callbackId: command.callbackId)
     }
-    
+
     @objc func deviceReady(_ command: CDVInvokedUrlCommand) {
         let pluginResult = CDVPluginResult(status: CDVCommandStatus_OK)
         commandDelegate!.send(pluginResult, callbackId: command.callbackId)
@@ -91,95 +91,85 @@ func log(_ messages: [String]) {
         commandDelegate!.send(pluginResult, callbackId: command.callbackId)
     }
     
-    @objc func promptForNotificationPermission() {
-        UIApplication.shared.registerUserNotificationSettings(UIUserNotificationSettings(
-            types: [UIUserNotificationType.sound, UIUserNotificationType.alert, UIUserNotificationType.badge],
-            categories: nil
-            )
-        )
-    }
-    
+    // Commands run on the main queue: CLLocationManager, the SQLite store and the snooze
+    // state are shared with the delegate callbacks, which are delivered on main.
     @objc func addOrUpdate(_ command: CDVInvokedUrlCommand) {
-        DispatchQueue.global(qos: priority).async {
+        DispatchQueue.main.async {
             for geo in command.arguments {
-                self.geoNotificationManager.addOrUpdateGeoNotification(JSON(geo))
+                if !self.geoNotificationManager.addOrUpdateGeoNotification(JSON(geo)) {
+                    let error = CDVPluginResult(
+                        status: CDVCommandStatus_ERROR,
+                        messageAs: ["code": "GEOFENCE_LIMIT_EXCEEDED", "message": "iOS monitors at most 20 regions per app"]
+                    )
+                    self.commandDelegate!.send(error, callbackId: command.callbackId)
+                    return
+                }
             }
-            DispatchQueue.main.async {
-                let pluginResult = CDVPluginResult(status: CDVCommandStatus_OK)
-                self.commandDelegate!.send(pluginResult, callbackId: command.callbackId)
-            }
+            let pluginResult = CDVPluginResult(status: CDVCommandStatus_OK)
+            self.commandDelegate!.send(pluginResult, callbackId: command.callbackId)
         }
     }
-    
+
     @objc func getWatched(_ command: CDVInvokedUrlCommand) {
-        DispatchQueue.global(qos: priority).async {
-            let watched = self.geoNotificationManager.getWatchedGeoNotifications()!
+        DispatchQueue.main.async {
+            let watched = self.geoNotificationManager.getWatchedGeoNotifications() ?? []
             let watchedJsonString = watched.description
-            DispatchQueue.main.async {
-                let pluginResult = CDVPluginResult(status: CDVCommandStatus_OK, messageAs: watchedJsonString)
-                self.commandDelegate!.send(pluginResult, callbackId: command.callbackId)
-            }
+            let pluginResult = CDVPluginResult(status: CDVCommandStatus_OK, messageAs: watchedJsonString)
+            self.commandDelegate!.send(pluginResult, callbackId: command.callbackId)
         }
     }
-    
+
     @objc func remove(_ command: CDVInvokedUrlCommand) {
-        DispatchQueue.global(qos: priority).async {
+        DispatchQueue.main.async {
             for id in command.arguments {
-                self.geoNotificationManager.removeGeoNotification(id as! String)
+                if let id = id as? String {
+                    self.geoNotificationManager.removeGeoNotification(id)
+                }
             }
-            DispatchQueue.main.async {
-                let pluginResult = CDVPluginResult(status: CDVCommandStatus_OK)
-                self.commandDelegate!.send(pluginResult, callbackId: command.callbackId)
-            }
+            let pluginResult = CDVPluginResult(status: CDVCommandStatus_OK)
+            self.commandDelegate!.send(pluginResult, callbackId: command.callbackId)
         }
     }
-    
+
     @objc func removeAll(_ command: CDVInvokedUrlCommand) {
-        DispatchQueue.global(qos: priority).async {
+        DispatchQueue.main.async {
             self.geoNotificationManager.removeAllGeoNotifications()
-            DispatchQueue.main.async {
-                let pluginResult = CDVPluginResult(status: CDVCommandStatus_OK)
-                self.commandDelegate!.send(pluginResult, callbackId: command.callbackId)
-            }
+            let pluginResult = CDVPluginResult(status: CDVCommandStatus_OK)
+            self.commandDelegate!.send(pluginResult, callbackId: command.callbackId)
         }
     }
-    
+
     @objc func snooze(_ command: CDVInvokedUrlCommand) {
         log("snooze")
-        DispatchQueue.global(qos: priority).async {
-            if let id = command.arguments[0] as? Int,
-                let duration = command.arguments[1] as? Int {
-                self.geoNotificationManager.snoozeFence(String(id), duration: Double(duration))
+        DispatchQueue.main.async {
+            if command.arguments.count >= 2,
+                let duration = (command.arguments[1] as? NSNumber)?.doubleValue {
+                self.geoNotificationManager.snoozeFence("\(command.arguments[0])", duration: duration)
             }
-            DispatchQueue.main.async {
-                let pluginResult = CDVPluginResult(status: CDVCommandStatus_OK)
-                self.commandDelegate!.send(pluginResult, callbackId: command.callbackId)
-            }
+            let pluginResult = CDVPluginResult(status: CDVCommandStatus_OK)
+            self.commandDelegate!.send(pluginResult, callbackId: command.callbackId)
         }
     }
-    
+
     @objc func dismissNotifications(_ command: CDVInvokedUrlCommand) {
         log("dismissNotifications")
-        DispatchQueue.global(qos: priority).async {
-            if let ids = command.arguments as? [Int] {
-                self.geoNotificationManager.dismissNotifications(ids.map { String($0) })
-            }
-            DispatchQueue.main.async {
-                let pluginResult = CDVPluginResult(status: CDVCommandStatus_OK)
-                self.commandDelegate!.send(pluginResult, callbackId: command.callbackId)
-            }
+        DispatchQueue.main.async {
+            self.geoNotificationManager.dismissNotifications(command.arguments.map { "\($0)" })
+            let pluginResult = CDVPluginResult(status: CDVCommandStatus_OK)
+            self.commandDelegate!.send(pluginResult, callbackId: command.callbackId)
         }
     }
-    
+
     @objc func didReceiveTransition (_ notification: Notification) {
         log("didReceiveTransition")
         if let geoNotificationString = notification.object as? String {
-            let js = "setTimeout('geofence.onTransitionReceived([" + geoNotificationString.replacingOccurrences(of: "'", with: "\\'") + "])',0)"
-            
+            // JSON passed as a code literal: a quoted JS string broke on quotes/backslashes in titles
+            let js = "setTimeout(function(){geofence.onTransitionReceived([" + geoNotificationString + "])},0)"
+
             evaluateJs(js)
         }
     }
-    
+
     @objc func didReceiveLocalNotification (_ notification: Notification) {
         log("didReceiveLocalNotification")
         var data = "undefined"
@@ -189,25 +179,22 @@ func log(_ messages: [String]) {
         } else if let geoNotificationString = notification.object as? String {
             data = geoNotificationString
         }
-        
-        let js = "setTimeout('geofence.onNotificationClicked(" + data.replacingOccurrences(of: "'", with: "\\'") + ")',0)"
-        
+
+        let js = "setTimeout(function(){geofence.onNotificationClicked(" + data + ")},0)"
+
         evaluateJs(js)
     }
-    
+
     func evaluateJs (_ script: String) {
-        if let webView = webView {
-            //if let uiWebView = webView as? UIWebView {
-            //    uiWebView.stringByEvaluatingJavaScript(from: script)
-            //} else if let wkWebView = webView as? WKWebView {
-			if let wkWebView = webView as? WKWebView {
+        DispatchQueue.main.async {
+            if let wkWebView = self.webView as? WKWebView {
                 wkWebView.evaluateJavaScript(script, completionHandler: nil)
+            } else {
+                log("webView is nil")
             }
-        } else {
-            log("webView is nil")
         }
     }
-    
+
     override func onAppTerminate() {
         log("onAppTerminate")
         geoNotificationManager.isActive = false
@@ -278,13 +265,7 @@ class GeoNotificationManager : NSObject, CLLocationManagerDelegate, UNUserNotifi
         locationManager.delegate = self
         locationManager.desiredAccuracy = kCLLocationAccuracyBestForNavigation
         
-        if iOS8 {
-            locationManager.requestAlwaysAuthorization()
-        }
-        
-        if #available(iOS 10.0, *) {
-            UNUserNotificationCenter.current().delegate = self
-        }
+        UNUserNotificationCenter.current().delegate = self
     }
     
     func registerPermissions() {
@@ -296,51 +277,58 @@ class GeoNotificationManager : NSObject, CLLocationManagerDelegate, UNUserNotifi
         locationManager.startMonitoringSignificantLocationChanges()
     }
     
-    func addOrUpdateGeoNotification(_ geoNotification: JSON) {
+    // iOS monitors at most 20 regions per app; startMonitoring beyond that only fails asynchronously.
+    static let maxMonitoredRegions = 20
+
+    func addOrUpdateGeoNotification(_ geoNotification: JSON) -> Bool {
         var geoNotification = geoNotification
         log("GeoNotificationManager addOrUpdate")
-        
-        let (_, warnings, errors) = checkRequirements()
-        
-        log(warnings)
-        log(errors)
-        
+
+        let id = geoNotification["id"].stringValue
+        if getMonitoredRegion(id) == nil && locationManager.monitoredRegions.count >= GeoNotificationManager.maxMonitoredRegions {
+            log("Cannot monitor \(id): region limit reached")
+            return false
+        }
+
         let location = CLLocationCoordinate2DMake(
             geoNotification["latitude"].doubleValue,
             geoNotification["longitude"].doubleValue
         )
         log("AddOrUpdate geo: \(geoNotification)")
         let radius = geoNotification["radius"].doubleValue as CLLocationDistance
-        let id = geoNotification["id"].stringValue
-        
+
         let region = CLCircularRegion(center: location, radius: radius, identifier: id)
         
-        var transitionType = 0
-        if let i = geoNotification["transitionType"].int {
-            transitionType = i
-        }
-        region.notifyOnEntry = 0 != transitionType & 1
-        region.notifyOnExit = 0 != transitionType & 2
+        // Always observe both edges so isInside stays correct; the wanted transitions are
+        // filtered when the event is handled.
+        region.notifyOnEntry = true
+        region.notifyOnExit = true
 
         geoNotification["isInside"] = false
         //store
         store.addOrUpdate(geoNotification)
         locationManager.startMonitoring(for: region)
+        return true
     }
     
-    func checkRequirements() -> (Bool, [String], [String]) {
+    func checkRequirements(_ notificationSettings: UNNotificationSettings) -> (Bool, [String], [String]) {
         var errors = [String]()
         var warnings = [String]()
-        
-        if (!CLLocationManager.isMonitoringAvailable(for: CLRegion.self)) {
+
+        if (!CLLocationManager.isMonitoringAvailable(for: CLCircularRegion.self)) {
             errors.append("Geofencing not available")
         }
-        
+
         if (!CLLocationManager.locationServicesEnabled()) {
             errors.append("Error: Locationservices not enabled")
         }
-        
-        let authStatus = CLLocationManager.authorizationStatus()
+
+        let authStatus: CLAuthorizationStatus
+        if #available(iOS 14.0, *) {
+            authStatus = locationManager.authorizationStatus
+        } else {
+            authStatus = CLLocationManager.authorizationStatus()
+        }
 
         if authStatus != .authorizedAlways {
             if authStatus != .authorizedWhenInUse {
@@ -349,30 +337,26 @@ class GeoNotificationManager : NSObject, CLLocationManagerDelegate, UNUserNotifi
                 warnings.append("Warning: Location always permissions not granted")
             }
         }
-        
-        if iOS8 {
-            if let notificationSettings = UIApplication.shared.currentUserNotificationSettings {
-                if notificationSettings.types == UIUserNotificationType() {
-                    errors.append("Error: notification permission missing")
-                } else {
-                    if !notificationSettings.types.contains(.sound) {
-                        warnings.append("Warning: notification settings - sound permission missing")
-                    }
-                    if !notificationSettings.types.contains(.alert) {
-                        warnings.append("Warning: notification settings - alert permission missing")
-                    }
-                    if !notificationSettings.types.contains(.badge) {
-                        warnings.append("Warning: notification settings - badge permission missing")
-                    }
-                }
-            } else {
-                errors.append("Error: notification permission missing")
+
+        switch notificationSettings.authorizationStatus {
+        case .denied, .notDetermined:
+            errors.append("Error: notification permission missing")
+        default:
+            if notificationSettings.soundSetting == .disabled {
+                warnings.append("Warning: notification settings - sound permission missing")
+            }
+            if notificationSettings.alertSetting == .disabled {
+                warnings.append("Warning: notification settings - alert permission missing")
+            }
+            if notificationSettings.badgeSetting == .disabled {
+                warnings.append("Warning: notification settings - badge permission missing")
             }
         }
+
         let ok = (errors.count == 0)
         return (ok, warnings, errors)
     }
-    
+
     func getWatchedGeoNotifications() -> [JSON]? {
         return store.getAll()
     }
@@ -420,7 +404,11 @@ class GeoNotificationManager : NSObject, CLLocationManagerDelegate, UNUserNotifi
             
             if geoNotification["url"].isExists() {
                 log("Should post to " + geoNotification["url"].stringValue)
-                let url = URL(string: geoNotification["url"].stringValue)!
+                guard let url = URL(string: geoNotification["url"].stringValue) else {
+                    log("Invalid url, skipping post")
+                    NotificationCenter.default.post(name: Notification.Name(rawValue: "handleTransition"), object: geoNotification.rawString(String.Encoding.utf8.rawValue, options: []))
+                    return
+                }
                 
                 let dateFormatter = DateFormatter()
                 dateFormatter.dateFormat = "yyyy-MM-dd'T'HH:mm:ss.SSS'Z'"
@@ -428,12 +416,16 @@ class GeoNotificationManager : NSObject, CLLocationManagerDelegate, UNUserNotifi
                 //formatter.locale = Locale(identifier: "en_US")
                 
                 let jsonDict = ["geofenceId": geoNotification["id"].stringValue, "transition": geoNotification["transitionType"].intValue == 1 ? "ENTER" : "EXIT", "date": dateFormatter.string(from: Date())]
-                let jsonData = try! JSONSerialization.data(withJSONObject: jsonDict, options: [])
-                
+                guard let jsonData = try? JSONSerialization.data(withJSONObject: jsonDict, options: []) else {
+                    return
+                }
+
                 var request = URLRequest(url: url)
-                request.httpMethod = "post"
+                request.httpMethod = "POST"
                 request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-                request.setValue(geoNotification["authorization"].stringValue, forHTTPHeaderField: "Authorization")
+                if geoNotification["authorization"].isExists() {
+                    request.setValue(geoNotification["authorization"].stringValue, forHTTPHeaderField: "Authorization")
+                }
                 if geoNotification["applicationId"].isExists() {
                     request.setValue(geoNotification["applicationId"].stringValue, forHTTPHeaderField: "X-Parse-Application-Id")
                 }
@@ -448,7 +440,22 @@ class GeoNotificationManager : NSObject, CLLocationManagerDelegate, UNUserNotifi
                 }
                 request.httpBody = jsonData
                 
+                // The app may only be awake for a few seconds after a region event
+                var backgroundTask = UIBackgroundTaskIdentifier.invalid
+                backgroundTask = UIApplication.shared.beginBackgroundTask(withName: "geofence-post") {
+                    UIApplication.shared.endBackgroundTask(backgroundTask)
+                    backgroundTask = .invalid
+                }
+
                 let task = URLSession.shared.dataTask(with: request) { (data, response, error) in
+                    defer {
+                        DispatchQueue.main.async {
+                            if backgroundTask != .invalid {
+                                UIApplication.shared.endBackgroundTask(backgroundTask)
+                                backgroundTask = .invalid
+                            }
+                        }
+                    }
                     if let error = error {
                         print("error:", error)
                         return
@@ -473,7 +480,7 @@ class GeoNotificationManager : NSObject, CLLocationManagerDelegate, UNUserNotifi
     func canBeTriggered(_ geo: JSON) -> Bool {
         let store = GeoNotificationStore()
         if(geo["notification"]["lastTriggered"].isExists() && geo["notification"]["frequency"].isExists()) {
-            if(Int(NSDate().timeIntervalSince1970) < geo["notification"]["lastTriggered"].int! + geo["notification"]["frequency"].int!) {
+            if(Int(NSDate().timeIntervalSince1970) < geo["notification"]["lastTriggered"].intValue + geo["notification"]["frequency"].intValue) {
                 log("Frequency control. Skip notification")
                 return false
             }
@@ -503,7 +510,11 @@ class GeoNotificationManager : NSObject, CLLocationManagerDelegate, UNUserNotifi
         let dateFormatter = DateFormatter()
         dateFormatter.dateFormat = "yyyy-MM-dd'T'HH:mm:ss.SSS'Z'"
         dateFormatter.timeZone = TimeZone(secondsFromGMT: 0)
-        return dateFormatter.date(from: dateStr!)
+        guard let dateStr = dateStr else {
+            return nil
+        }
+        dateFormatter.locale = Locale(identifier: "en_US_POSIX")
+        return dateFormatter.date(from: dateStr)
     }
     
     func notifyAbout(_ geo: JSON) {
@@ -516,7 +527,7 @@ class GeoNotificationManager : NSObject, CLLocationManagerDelegate, UNUserNotifi
             if let text = geo["notification"]["text"] as JSON? {
                 content.body = text.stringValue
             }
-            content.sound = UNNotificationSound.default()
+            content.sound = UNNotificationSound.default
             if let json = geo["notification"]["data"] as JSON? {
                 content.userInfo = ["geofence.notification.data": json.rawString(String.Encoding.utf8.rawValue, options: [])!]
             }
@@ -560,50 +571,54 @@ class GeoNotificationManager : NSObject, CLLocationManagerDelegate, UNUserNotifi
     }
     
     func snoozeFence(_ id: String, duration: Double) {
-        snoozedFences[id] = NSTimeIntervalSince1970 + duration
+        snoozedFences[id] = Date().timeIntervalSince1970 + duration
     }
     
     func isSnoozed(_ id: String?) -> Bool {
         guard let id = id, let fenceTime = snoozedFences[id] else {
             return false
         }
-        return fenceTime > NSTimeIntervalSince1970
+        return fenceTime > Date().timeIntervalSince1970
     }
     
     func checkTransition(_ location: CLLocation) {
         if let allStored = store.getAll() {
-            for var json in allStored {
+            for json in allStored {
+                let id = json["id"].stringValue
                 let radius = json["radius"].doubleValue as CLLocationDistance
                 let coord = CLLocation(latitude: json["latitude"].doubleValue, longitude: json["longitude"].doubleValue)
-                
-                if location.distance(from: coord) <= radius {
-                    if !json["isInside"].boolValue {
-                        if json["transitionType"].intValue == 1 {
-                            handleTransition(json["id"].stringValue, transitionType: 1)
-                        }
-                        json["isInside"] = true
-                        store.addOrUpdate(json)
-                    }
-                } else {
-                    if json["isInside"].boolValue {
-                        if json["transitionType"].intValue == 2 {
-                            handleTransition(json["id"].stringValue, transitionType: 2)
-                        }
-                        json["isInside"] = false
-                        store.addOrUpdate(json)
-                    }
-                }
+
+                updateInsideState(id, inside: location.distance(from: coord) <= radius)
             }
         }
     }
-    
-    func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
-        log("update location \(locations[0])")
-        if isActive {
-            checkTransition(locations[0])
+
+    // Single place for enter/exit detection, shared by location updates and region events,
+    // so a crossing reported by both paths is only handled once.
+    func updateInsideState(_ id: String, inside: Bool) {
+        guard let json = store.findById(id), json["isInside"].boolValue != inside else {
+            return
+        }
+
+        store.setInside(id, inside: inside)
+
+        let transitionType = json["transitionType"].intValue
+        let wanted = inside ? 1 : 2
+        if transitionType & wanted != 0 {
+            handleTransition(id, transitionType: wanted)
         }
     }
-    
+
+    func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
+        guard let location = locations.last else {
+            return
+        }
+        log("update location \(location)")
+        if isActive {
+            checkTransition(location)
+        }
+    }
+
     func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {
         log("fail with error: \(error)")
     }
@@ -614,16 +629,12 @@ class GeoNotificationManager : NSObject, CLLocationManagerDelegate, UNUserNotifi
     
     func locationManager(_ manager: CLLocationManager, didEnterRegion region: CLRegion) {
         log("Entering region \(region.identifier)")
-        if !isActive {
-            handleTransition(region.identifier, transitionType: 1)
-        }
+        updateInsideState(region.identifier, inside: true)
     }
     
     func locationManager(_ manager: CLLocationManager, didExitRegion region: CLRegion) {
         log("Exiting region \(region.identifier)")
-        if !isActive {
-            handleTransition(region.identifier, transitionType: 2)
-        }
+        updateInsideState(region.identifier, inside: false)
     }
     
     func locationManager(_ manager: CLLocationManager, didStartMonitoringFor region: CLRegion) {
@@ -641,7 +652,7 @@ class GeoNotificationManager : NSObject, CLLocationManagerDelegate, UNUserNotifi
     }
     
     func locationManager(_ manager: CLLocationManager, monitoringDidFailFor region: CLRegion?, withError error: Error) {
-        log("Monitoring region " + region!.identifier + " failed \(error)" )
+        log("Monitoring region " + (region?.identifier ?? "unknown") + " failed \(error)" )
     }
     @available(iOS 10.0, *)
     func userNotificationCenter(_ center: UNUserNotificationCenter,
@@ -740,6 +751,13 @@ class GeoNotificationStore {
         }
     }
     
+    func setInside(_ id: String, inside: Bool) {
+        if var json = findById(id) {
+            json["isInside"].boolValue = inside
+            update(json)
+        }
+    }
+
     func updateLastTriggeredByNotificationId(_ id: String) {
         if let allStored = getAll() {
             for var json in allStored {
@@ -760,8 +778,11 @@ class GeoNotificationStore {
             return nil
         } else {
             if (resultSet.count > 0) {
-                let jsonString = resultSet[0]["Data"]!.asString()!
-                return JSON(data: jsonString.data(using: String.Encoding.utf8)!)
+                guard let jsonString = resultSet[0]["Data"]?.asString(),
+                    let jsonData = jsonString.data(using: String.Encoding.utf8) else {
+                    return nil
+                }
+                return JSON(data: jsonData)
             }
             else {
                 return nil

@@ -19,6 +19,7 @@ import java.util.ArrayList;
 import java.util.Date;
 import java.util.List;
 import java.util.TimeZone;
+import java.util.concurrent.atomic.AtomicInteger;
 
 // https://codelabs.developers.google.com/codelabs/background-location-updates-android-o/#4
 public class ReceiveTransitionsReceiver extends BroadcastReceiver {
@@ -56,6 +57,10 @@ public class ReceiveTransitionsReceiver extends BroadcastReceiver {
             // TODO: refactor this, too long
             // First check for errors
             GeofencingEvent geofencingEvent = GeofencingEvent.fromIntent(intent);
+            if (geofencingEvent == null) {
+                logger.log(Log.ERROR, "Received intent without geofencing event");
+                return;
+            }
             if (geofencingEvent.hasError()) {
                 // Get the error code with a static method
                 int errorCode = geofencingEvent.getErrorCode();
@@ -69,6 +74,9 @@ public class ReceiveTransitionsReceiver extends BroadcastReceiver {
                 int transitionType = geofencingEvent.getGeofenceTransition();
 
                 List<Geofence> triggerList = geofencingEvent.getTriggeringGeofences();
+                if (triggerList == null) {
+                    triggerList = new ArrayList<>();
+                }
                 List<GeoNotification> geoNotifications = new ArrayList<>();
                 for (Geofence fence : triggerList) {
                     String fenceId = fence.getRequestId();
@@ -149,16 +157,16 @@ public class ReceiveTransitionsReceiver extends BroadcastReceiver {
                         */
 
                         TimeZone tz = TimeZone.getTimeZone("UTC");
-                        DateFormat df = new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'");
+                        DateFormat df = new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", java.util.Locale.US);
                         df.setTimeZone(tz);
                         bundle.putString("date", df.format(new Date()));
 
-                        Log.i(GeofencePlugin.TAG, "Scheduling job for " + geoNotification.toJson());
+                        Log.i(GeofencePlugin.TAG, "Scheduling transition job for geofence " + geoNotification.id);
 
                         JobScheduler jobScheduler =
                                 (JobScheduler) context.getSystemService(Context.JOB_SCHEDULER_SERVICE);
                         jobScheduler.schedule(
-                                new JobInfo.Builder(1, new ComponentName(context, TransitionJobService.class))
+                                new JobInfo.Builder(nextJobId(), new ComponentName(context, TransitionJobService.class))
                                         .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
 										.setMinimumLatency(1)
 										.setOverrideDeadline(1)
@@ -278,7 +286,7 @@ public class ReceiveTransitionsReceiver extends BroadcastReceiver {
                     bundle.putString("transition", transition);
 
 					TimeZone tz = TimeZone.getTimeZone("UTC");
-					DateFormat df = new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'");
+					DateFormat df = new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", java.util.Locale.US);
 					df.setTimeZone(tz);
                     bundle.putString("date", df.format(new Date()));
 
@@ -301,6 +309,13 @@ public class ReceiveTransitionsReceiver extends BroadcastReceiver {
     }
 	*/
 	
+    // A fixed job id would make each scheduled job replace the still pending one of another fence.
+    private static final AtomicInteger jobIdCounter = new AtomicInteger((int) (System.currentTimeMillis() & 0x3fffffff));
+
+    private static int nextJobId() {
+        return jobIdCounter.incrementAndGet() & 0x7fffffff;
+    }
+
     private void updateLastTriggeredByNotificationId(int id, List<GeoNotification> geoList) {
         if (geoList != null) {
             for (GeoNotification geo : geoList) {

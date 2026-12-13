@@ -21,7 +21,8 @@ import org.json.JSONObject;
 
 import java.lang.ref.WeakReference;
 import java.util.ArrayList;
-import java.util.HashMap;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.List;
 
 public class GeofencePlugin extends CordovaPlugin {
@@ -32,27 +33,15 @@ public class GeofencePlugin extends CordovaPlugin {
     public static final String ERROR_GEOFENCE_NOT_AVAILABLE = "GEOFENCE_NOT_AVAILABLE";
     public static final String ERROR_GEOFENCE_LIMIT_EXCEEDED = "GEOFENCE_LIMIT_EXCEEDED";
 
-    private static HashMap<String, Long> snoozedFences = new HashMap<>();
+    private static final Map<String, Long> snoozedFences = new ConcurrentHashMap<>();
 
     private GeoNotificationManager geoNotificationManager;
     private Context context;
 
     private static WeakReference<CordovaWebView> webView = null;
 
-    private class Action {
-        public String action;
-        public JSONArray args;
-        public CallbackContext callbackContext;
-
-        public Action(String action, JSONArray args, CallbackContext callbackContext) {
-            this.action = action;
-            this.args = args;
-            this.callbackContext = callbackContext;
-        }
-    }
-
-    //FIXME: what about many executedActions at once
-    private Action executedAction;
+    // Callback waiting for the runtime permission dialog(s) started by "initialize".
+    private CallbackContext pendingInitCallback;
 
     /**
      * @param cordova
@@ -80,9 +69,27 @@ public class GeofencePlugin extends CordovaPlugin {
     @Override
     public boolean execute(final String action, final JSONArray args,
                            final CallbackContext callbackContext) throws JSONException {
-        executedAction = new Action(action, args, callbackContext);
         cordova.getThreadPool().execute(new Runnable() {
             public void run() {
+                try {
+                    executeAction(action, args, callbackContext);
+                } catch (Exception e) {
+                    Log.e(TAG, "Action " + action + " failed", e);
+                    JSONObject error = new JSONObject();
+                    try {
+                        error.put("code", ERROR_UNKNOWN);
+                        error.put("message", String.valueOf(e.getMessage()));
+                    } catch (JSONException ignored) {
+                    }
+                    callbackContext.error(error);
+                }
+            }
+        });
+
+        return true;
+    }
+
+    private void executeAction(String action, JSONArray args, CallbackContext callbackContext) {
                 if (action.equals("addOrUpdate")) {
                     List<GeoNotification> geoNotifications = new ArrayList<GeoNotification>();
                     for (int i = 0; i < args.length(); i++) {
@@ -108,8 +115,10 @@ public class GeofencePlugin extends CordovaPlugin {
                     for (int i = 0; i < args.length(); i++) {
                         manager.cancel(args.optInt(i));
                     }
+                    callbackContext.success();
                 } else if (action.equals("snooze")) {
                     snoozedFences.put(args.optString(0), System.currentTimeMillis() + args.optLong(1) * 1000);
+                    callbackContext.success();
                 } else if (action.equals("initialize")) {
                     initialize(callbackContext);
                 } else if (action.equals("deviceReady")) {
@@ -118,57 +127,67 @@ public class GeofencePlugin extends CordovaPlugin {
                     if (data != null) {
                         onNotificationClicked(data);
                     }
+                    callbackContext.success();
+                } else if (action.equals("ping")) {
+                    callbackContext.success();
+                } else {
+                    callbackContext.error("Unknown action: " + action);
                 }
-            }
-        });
-
-        return true;
-    }
-
-    public boolean execute(Action action) throws JSONException {
-        return execute(action.action, action.args, action.callbackContext);
     }
 
     private GeoNotification parseFromJSONObject(JSONObject object) {
-        GeoNotification geo = GeoNotification.fromJson(object.toString());
-        return geo;
+        if (object == null) {
+            return null;
+        }
+        return GeoNotification.fromJson(object.toString());
     }
 
     public static void onTransitionReceived(List<GeoNotification> notifications) {
         Log.d(TAG, "Transition Event Received!");
-        String js = "setTimeout('geofence.onTransitionReceived("
-            + Gson.get().toJson(notifications) + ")',0)";
+        // Pass the JSON as a code literal: embedding it in a quoted string broke on quotes in titles.
+        String js = "setTimeout(function(){geofence.onTransitionReceived("
+            + Gson.get().toJson(notifications) + ")},0)";
         sendJavascript(js);
     }
 
     private void onNotificationClicked(String data) {
         if (data != null) {
-            String js = "setTimeout('geofence.onNotificationClicked(" + data + ")',0)";
+            String js = "setTimeout(function(){geofence.onNotificationClicked(" + data + ")},0)";
             sendJavascript(js);
         }
     }
 
+    private static final int REQUEST_FOREGROUND = 0;
+    private static final int REQUEST_BACKGROUND = 1;
+
+    private static final String[] FOREGROUND_PERMISSIONS = new String[]{
+            Manifest.permission.ACCESS_COARSE_LOCATION,
+            Manifest.permission.ACCESS_FINE_LOCATION
+    };
+
     private void initialize(CallbackContext callbackContext) {
-        String[] permissions;
-
-        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
-            permissions = new String[]{
-                    Manifest.permission.ACCESS_COARSE_LOCATION,
-                    Manifest.permission.ACCESS_FINE_LOCATION,
-                    Manifest.permission.ACCESS_BACKGROUND_LOCATION
-            };
-        } else {
-            permissions = new String[]{
-                    Manifest.permission.ACCESS_COARSE_LOCATION,
-                    Manifest.permission.ACCESS_FINE_LOCATION
-            };
+        if (!hasPermissions(FOREGROUND_PERMISSIONS)) {
+            pendingInitCallback = callbackContext;
+            PermissionHelper.requestPermissions(this, REQUEST_FOREGROUND, FOREGROUND_PERMISSIONS);
+            return;
         }
 
-        if (!hasPermissions(permissions)) {
-            PermissionHelper.requestPermissions(this, 0, permissions);
-        } else {
-            callbackContext.success();
+        if (needsBackgroundPermission()) {
+            pendingInitCallback = callbackContext;
+            PermissionHelper.requestPermissions(this, REQUEST_BACKGROUND, backgroundPermissions());
+            return;
         }
+
+        callbackContext.success();
+    }
+
+    private static String[] backgroundPermissions() {
+        return new String[]{Manifest.permission.ACCESS_BACKGROUND_LOCATION};
+    }
+
+    private boolean needsBackgroundPermission() {
+        return android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q
+                && !hasPermissions(backgroundPermissions());
     }
 
     public static boolean isSnoozed(String id) {
@@ -184,38 +203,55 @@ public class GeofencePlugin extends CordovaPlugin {
         return true;
     }
 
+    // Android 11+ ignores background location when it is requested together with
+    // foreground location, so it is requested in a second step.
     public void onRequestPermissionResult(int requestCode, String[] permissions,
                                           int[] grantResults) throws JSONException {
-        PluginResult result;
-
-        if (executedAction != null) {
-            for (int r:grantResults) {
-                if (r == PackageManager.PERMISSION_DENIED) {
-                    Log.d(TAG, "Permission Denied!");
-                    result = new PluginResult(PluginResult.Status.ILLEGAL_ACCESS_EXCEPTION);
-                    executedAction.callbackContext.sendPluginResult(result);
-                    executedAction = null;
-                    return;
-                }
-            }
-            Log.d(TAG, "Permission Granted!");
-            if (executedAction != null) execute(executedAction);
-            executedAction = null;
+        final CallbackContext callback = pendingInitCallback;
+        pendingInitCallback = null;
+        if (callback == null) {
+            return;
         }
+
+        if (grantResults.length == 0) {
+            callback.sendPluginResult(new PluginResult(PluginResult.Status.ILLEGAL_ACCESS_EXCEPTION));
+            return;
+        }
+
+        for (int r : grantResults) {
+            if (r == PackageManager.PERMISSION_DENIED) {
+                Log.d(TAG, "Permission Denied!");
+                callback.sendPluginResult(new PluginResult(PluginResult.Status.ILLEGAL_ACCESS_EXCEPTION));
+                return;
+            }
+        }
+
+        Log.d(TAG, "Permission Granted!");
+        if (requestCode == REQUEST_FOREGROUND && needsBackgroundPermission()) {
+            pendingInitCallback = callback;
+            PermissionHelper.requestPermissions(this, REQUEST_BACKGROUND, backgroundPermissions());
+            return;
+        }
+
+        callback.success();
     }
 
     private static synchronized void sendJavascript(final String js) {
-
         if (webView == null) {
             Log.e(TAG, "Device isn't ready.");
             return;
         }
 
         final CordovaWebView view = webView.get();
+        if (view == null || !(view.getContext() instanceof Activity)) {
+            Log.e(TAG, "WebView is not available.");
+            return;
+        }
 
-        ((Activity)(view.getContext())).runOnUiThread(new Runnable() {
+        // evaluateJavascript instead of loadUrl("javascript:..."), which URL-decodes '%' in the payload
+        ((Activity) view.getContext()).runOnUiThread(new Runnable() {
             public void run() {
-                view.loadUrl("javascript:" + js);
+                view.getEngine().evaluateJavascript(js, null);
             }
         });
     }

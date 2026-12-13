@@ -11,7 +11,7 @@ public class GoogleServiceCommandExecutor implements IGoogleServiceCommandListen
         commandsToExecute = new LinkedList<AbstractGoogleServiceCommand>();
     }
 
-    public void QueueToExecute(AbstractGoogleServiceCommand command) {
+    public synchronized void QueueToExecute(AbstractGoogleServiceCommand command) {
         commandsToExecute.add(command);
         if (!isExecuting) ExecuteNext();
     }
@@ -25,7 +25,7 @@ public class GoogleServiceCommandExecutor implements IGoogleServiceCommandListen
     }
 
     @Override
-    public void onCommandExecuted(Object error) {
+    public synchronized void onCommandExecuted(Object error) {
         isExecuting = false;
         ExecuteNext();
     }
